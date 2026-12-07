@@ -2,5 +2,6 @@ package-as: ControllerDot
 
 ignore:
   - README.md
+  - TODO.md
   - .github
   - media
