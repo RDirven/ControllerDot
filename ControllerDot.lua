@@ -1,8 +1,25 @@
 -- ControllerDot: customize the controller reticle (GamepadReticle) or turn it off completely.
 -- Only GamepadReticle is touched (never match "reticle" broadly: that causes lag).
 -- Always SetAlpha instead of Hide(), so it also works in combat.
+-- Hover icons: shows the mouse-style interact icon (herb, ore, mail, ...) at the reticle.
 
 local ADDON = "ControllerDot"
+
+-- kinds of things a hover icon can be shown for (each gets its own checkbox)
+local ICON_CATEGORIES = {
+	{ key = "herb", name = "Herbs" },
+	{ key = "ore", name = "Ore" },
+	{ key = "questobject", name = "Quest objects" },
+	{ key = "questgiver", name = "Quest givers" },
+	{ key = "loot", name = "Loot" },
+	{ key = "mail", name = "Mail" },
+	{ key = "repair", name = "Repair" },
+	{ key = "vendor", name = "Vendors" },
+	{ key = "trainer", name = "Trainers" },
+	{ key = "taxi", name = "Flight masters" },
+	{ key = "talk", name = "NPCs (talk)" },
+	{ key = "object", name = "Other objects" },
+}
 
 local defaults = {
 	hidden = true,          -- master switch: whole reticle off (hidden by default)
@@ -14,7 +31,16 @@ local defaults = {
 	size = 3,               -- pixels
 	thickness = 1,          -- line thickness for plus/cross/crosshair
 	outline = 0,            -- black outline thickness in pixels (0 = off, custom shapes only)
+
+	hoverIcons = false,     -- hover icons master switch (opt-in)
+	iconSize = 32,          -- pixels; 32 is about the size of the mouse cursor
+	iconHideDot = true,     -- hide the dot while an icon is shown, like the mouse cursor
+	iconInRangeOnly = false, -- skip the grey "out of range" icons
+	iconHideInCombat = false,
 }
+for _, c in ipairs(ICON_CATEGORIES) do
+	defaults["icon_" .. c.key] = true
+end
 
 local SHAPES = { "default", "square", "diamond", "circle", "plus", "cross", "crosshair" }
 local SHAPE_NAMES = {
@@ -43,6 +69,35 @@ local COLOR_FRIENDLY = { 0.2, 1, 0.2 }
 -- units that can be the reticle's target (soft targets do not exist on every client)
 local TARGET_UNITS = { "target", "softenemy", "softfriend" }
 
+-- Cursor texture -> icon category. The game picks the cursor texture for the thing you look at
+-- (SetUnitCursorTexture); we only map it to a category for the checkboxes.
+-- Checked in order, first match wins, against the lowercased texture path.
+-- NOTE: these names are not verified on WoW Forever yet; check with /dot probe watch.
+local TEXTURE_PATTERNS = {
+	{ "questinteract", "questobject" },
+	{ "questturnin", "questgiver" },
+	{ "questrepeatable", "questgiver" },
+	{ "quest", "questgiver" },
+	{ "herb", "herb" },
+	{ "mine", "ore" },
+	{ "mining", "ore" },
+	{ "lootall", "loot" },
+	{ "pickup", "loot" },
+	{ "mail", "mail" },
+	{ "repair", "repair" },
+	{ "buy", "vendor" },
+	{ "trainer", "trainer" },
+	{ "taxi", "taxi" },
+	{ "speak", "talk" },
+	{ "innkeeper", "talk" },
+	{ "picklock", "object" },
+	{ "interact", "object" },
+}
+-- If the client returns file IDs (numbers) instead of paths, fill this from /dot probe output:
+-- [fileID] = { "category", isGreyOutOfRangeVariant }
+local FILEID_CATEGORY = {
+}
+
 -- addons that also hide GamepadReticle and would make our settings invisible
 local CONFLICTS = { "NoDot" }
 
@@ -55,6 +110,15 @@ local busy = false         -- prevents recursion in the hooks
 local weHidReticle = false
 local lastGameAlpha        -- last alpha the game asked for, so we can restore it
 local inCombat = false
+
+-- hover icon state
+local iconFrame, iconTex
+local iconShowing = false  -- an icon is on screen right now
+local iconCategory         -- its category, for /dot debug
+local iconAnchored = false
+local hasSoftEvent = false -- PLAYER_SOFT_INTERACT_CHANGED exists on this client
+local probeWatch = false   -- /dot probe watch: print every soft interact change
+local lastWatchGUID
 
 local function Print(msg)
 	print("|cff33ff99ControllerDot|r: " .. msg)
@@ -89,6 +153,7 @@ end
 -- true when the reticle must be invisible right now
 local function ShouldHide()
 	if db.hidden then return true end
+	if iconShowing and db.iconHideDot then return true end
 	local w = db.showWhen
 	if w == "combat" then
 		return not inCombat
@@ -124,7 +189,7 @@ local function CurrentColor()
 end
 
 ---------------------------------------------------------------------------
--- Apply
+-- The dot
 ---------------------------------------------------------------------------
 
 local function IconAlpha()
@@ -208,7 +273,7 @@ local function ApplyOverlay()
 	end
 end
 
-local function Apply()
+local function ApplyDot()
 	local reticle = GamepadReticle
 	if not reticle or not db then return end
 	local icon = reticle.Icons and reticle.Icons.StandardIcon
@@ -261,6 +326,155 @@ local function Apply()
 	ApplyOverlay()
 end
 
+---------------------------------------------------------------------------
+-- Hover icons
+---------------------------------------------------------------------------
+
+local function IconSupported()
+	return type(SetUnitCursorTexture) == "function"
+end
+
+local function SoftInteractGUID()
+	return UnitGUID and UnitGUID("softinteract") or nil
+end
+
+-- texture (path or file ID) -> category, isGrey
+local function ClassifyTexture(t)
+	if type(t) == "number" then
+		local e = FILEID_CATEGORY[t]
+		if e then return e[1], e[2] and true or false end
+		return nil
+	end
+	if type(t) ~= "string" then return nil end
+	local lower = t:lower()
+	local grey = lower:find("unable", 1, true) ~= nil
+	local name = lower:match("([^\\/]+)$") or lower
+	for _, p in ipairs(TEXTURE_PATTERNS) do
+		if name:find(p[1], 1, true) then return p[2], grey end
+	end
+	return nil, grey
+end
+
+-- asks the game for the cursor picture of what you look at; returns path or file ID
+local function ReadCursorTexture(texture)
+	if not IconSupported() then return nil end
+	texture:SetTexture(nil)
+	if not pcall(SetUnitCursorTexture, texture, "softinteract") then return nil end
+	local t = texture:GetTexture()
+	if t == nil and texture.GetTextureFileID then t = texture:GetTextureFileID() end
+	return t
+end
+
+local function BuildIconFrame()
+	iconFrame = CreateFrame("Frame", nil, UIParent) -- not under the reticle: that one may be at alpha 0
+	iconFrame:SetFrameStrata("HIGH")
+	iconFrame:SetPoint("CENTER")
+	iconFrame:SetSize(32, 32)
+	iconTex = iconFrame:CreateTexture(nil, "OVERLAY")
+	iconTex:SetAllPoints()
+	iconFrame:Hide()
+end
+
+local function IconAllowed()
+	if not db.hoverIcons or not IconSupported() then return false end
+	local r = GamepadReticle
+	if not r or not r:IsShown() then return false end -- controller mode only
+	if db.iconHideInCombat and inCombat then return false end
+	if UnitIsDead and UnitIsDead("player") then return false end
+	if UnitOnTaxi and UnitOnTaxi("player") then return false end
+	if UnitInVehicle and UnitInVehicle("player") then return false end
+	return SoftInteractGUID() ~= nil
+end
+
+-- shows or hides the icon; returns true when that changed (the dot then needs an update)
+local function UpdateIcon()
+	if not db then return false end
+	if not iconFrame then BuildIconFrame() end
+	local show, cat = false, nil
+	if IconAllowed() then
+		local grey
+		cat, grey = ClassifyTexture(ReadCursorTexture(iconTex))
+		show = cat ~= nil and db["icon_" .. cat] == true and not (grey and db.iconInRangeOnly)
+	end
+	if show then
+		if not iconAnchored then
+			iconFrame:ClearAllPoints()
+			iconFrame:SetPoint("CENTER", GamepadReticle, "CENTER")
+			iconAnchored = true
+		end
+		iconFrame:SetSize(db.iconSize, db.iconSize)
+		iconFrame:Show()
+	else
+		iconFrame:Hide()
+	end
+	iconCategory = show and cat or nil
+	local changed = show ~= iconShowing
+	iconShowing = show
+	return changed
+end
+
+-- hidden texture used only to read the cursor picture for /dot probe
+local probeTex
+local function ProbeTexture()
+	if not probeTex then
+		probeTex = UIParent:CreateTexture(nil, "BACKGROUND")
+		probeTex:Hide()
+	end
+	return probeTex
+end
+
+-- one line about what you look at, for /dot probe watch
+local function ProbeLine()
+	local guid = SoftInteractGUID()
+	if not guid then return "nothing under the reticle" end
+	local t = ReadCursorTexture(ProbeTexture())
+	local cat, grey = ClassifyTexture(t)
+	return string.format("%s [%s] cursor=%s -> %s%s",
+		tostring(UnitName("softinteract")), guid:match("^(%a+)") or "?", tostring(t),
+		cat or "unknown", grey and " (grey/out of range)" or "")
+end
+
+local function CheckProbeWatch()
+	if not probeWatch then return end
+	local guid = SoftInteractGUID()
+	if guid ~= lastWatchGUID then
+		lastWatchGUID = guid
+		Print("probe: " .. ProbeLine())
+	end
+end
+
+-- runs only while there is something to watch (no OnUpdate when idle)
+local driver = CreateFrame("Frame")
+driver:Hide()
+local function UpdateDriver()
+	if not db then return end
+	local wanted = (db.hoverIcons and IconSupported()) or probeWatch
+	-- with the change event we only poll while something is under the reticle (grey -> in range);
+	-- without it we have to poll all the time while the feature is on
+	local need = wanted and (not hasSoftEvent or SoftInteractGUID() ~= nil or iconShowing)
+	driver:SetShown(need and true or false)
+end
+local elapsedSince = 0
+driver:SetScript("OnUpdate", function(self, elapsed)
+	elapsedSince = elapsedSince + elapsed
+	if elapsedSince < 0.1 then return end
+	elapsedSince = 0
+	CheckProbeWatch()
+	if UpdateIcon() then ApplyDot() end
+	UpdateDriver()
+end)
+
+---------------------------------------------------------------------------
+-- Apply everything
+---------------------------------------------------------------------------
+
+local function Apply()
+	if not db then return end
+	UpdateIcon()
+	ApplyDot()
+	UpdateDriver()
+end
+
 -- restore all styling; the master "reticle off" switch is left as the user set it
 local function ResetSettings()
 	for k, v in pairs(defaults) do
@@ -284,13 +498,14 @@ local function RefreshAll()
 	refreshing = false
 end
 
-local function MakeSlider(parent, label, minV, maxV, step, key, fmt, y)
+local function MakeSlider(parent, label, minV, maxV, step, key, fmt, y, x)
+	x = x or 16
 	local fs = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-	fs:SetPoint("TOPLEFT", 16, y)
+	fs:SetPoint("TOPLEFT", x, y)
 
 	local s = CreateFrame("Slider", nil, parent)
 	s:SetOrientation("HORIZONTAL")
-	s:SetPoint("TOPLEFT", 16, y - 16)
+	s:SetPoint("TOPLEFT", x, y - 16)
 	s:SetSize(248, 16)
 	s:SetMinMaxValues(minV, maxV)
 	s:SetValueStep(step)
@@ -324,9 +539,10 @@ local function MakeSlider(parent, label, minV, maxV, step, key, fmt, y)
 	return s
 end
 
-local function MakeCheck(parent, label, key, y)
+local function MakeCheck(parent, label, key, y, x, size)
 	local c = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
-	c:SetPoint("TOPLEFT", 12, y)
+	c:SetPoint("TOPLEFT", x or 12, y)
+	if size then c:SetSize(size, size) end
 	local fs = c.Text or c.text or c:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 	fs:ClearAllPoints()
 	fs:SetPoint("LEFT", c, "RIGHT", 2, 0)
@@ -396,7 +612,7 @@ local function OpenColorPicker()
 	end
 end
 
--- fills `parent` with all controls; y0 is the y offset of the first row
+-- dot controls; y0 is the y offset of the first row
 local function BuildContent(parent, y0)
 	local w = {}
 	sets[#sets + 1] = w
@@ -466,10 +682,52 @@ local function BuildContent(parent, y0)
 	return w
 end
 
+-- hover icon controls; x/y0 are the offsets of the first row, the header sits above it
+local function BuildIconContent(parent, x, y0)
+	local w = {}
+	sets[#sets + 1] = w
+
+	local head = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	head:SetPoint("TOPLEFT", x + 4, y0 + 22)
+	head:SetText("Hover icons")
+
+	w.hoverIcons = MakeCheck(parent, "Show an icon like the mouse cursor", "hoverIcons", y0, x, 24)
+	w.iconHideDot = MakeCheck(parent, "Hide the dot while an icon shows", "iconHideDot", y0 - 26, x, 24)
+	w.iconInRangeOnly = MakeCheck(parent, "Only in range (no grey icons)", "iconInRangeOnly", y0 - 52, x, 24)
+	w.iconHideInCombat = MakeCheck(parent, "No icons in combat", "iconHideInCombat", y0 - 78, x, 24)
+	w.iconSize = MakeSlider(parent, "Icon size", 16, 64, 2, "iconSize", "%d px", y0 - 114, x + 4)
+
+	local forLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+	forLabel:SetPoint("TOPLEFT", x + 4, y0 - 156)
+	forLabel:SetText("Show an icon for:")
+	local half = math.ceil(#ICON_CATEGORIES / 2)
+	for i, c in ipairs(ICON_CATEGORIES) do
+		local col = (i <= half) and 0 or 1
+		local row = (i - 1) % half
+		w["icon_" .. c.key] = MakeCheck(parent, c.name, "icon_" .. c.key, y0 - 172 - row * 24, x + col * 134, 24)
+	end
+
+	local warn = parent:CreateFontString(nil, "ARTWORK", "GameFontRedSmall")
+	warn:SetPoint("TOPLEFT", x + 4, y0 - 172 - half * 24 - 8)
+	warn:SetWidth(248)
+	warn:SetJustifyH("LEFT")
+	warn.Refresh = function(self)
+		if IconSupported() then
+			self:Hide()
+		else
+			self:SetText("This game client has no SetUnitCursorTexture, so hover icons cannot work here.")
+			self:Show()
+		end
+	end
+	w.iconWarn = warn
+
+	return w
+end
+
 -- small movable window (/dot): leaves the screen center free so you can see the reticle
 local function BuildPanel()
 	panel = CreateFrame("Frame", "ControllerDotFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-	panel:SetSize(280, 444)
+	panel:SetSize(576, 444)
 	panel:SetPoint("CENTER")
 	panel:SetFrameStrata("DIALOG")
 	panel:SetMovable(true)
@@ -497,6 +755,7 @@ local function BuildPanel()
 	close:SetPoint("TOPRIGHT", -2, -2)
 
 	BuildContent(panel, -38)
+	BuildIconContent(panel, 296, -38)
 
 	panel:SetScript("OnShow", RefreshAll)
 	panel:Hide()
@@ -507,8 +766,8 @@ local function TogglePanel()
 	panel:SetShown(not panel:IsShown())
 end
 
--- page in the Blizzard options window (Options > AddOns)
-local optionsFrame, category
+-- pages in the Blizzard options window (Options > AddOns)
+local optionsFrame, iconsFrame, category
 
 local function BuildOptions()
 	optionsFrame = CreateFrame("Frame")
@@ -527,12 +786,25 @@ local function BuildOptions()
 	BuildContent(optionsFrame, -84)
 	optionsFrame:SetScript("OnShow", RefreshAll)
 
+	iconsFrame = CreateFrame("Frame")
+	iconsFrame.name = "Hover icons"
+	iconsFrame.parent = optionsFrame.name
+	local iconsTitle = iconsFrame:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+	iconsTitle:SetPoint("TOPLEFT", 16, -16)
+	iconsTitle:SetText("Controller Dot: hover icons")
+	BuildIconContent(iconsFrame, 12, -76)
+	iconsFrame:SetScript("OnShow", RefreshAll)
+
 	pcall(function()
 		if Settings and Settings.RegisterCanvasLayoutCategory then
 			category = Settings.RegisterCanvasLayoutCategory(optionsFrame, optionsFrame.name)
+			if Settings.RegisterCanvasLayoutSubcategory then
+				Settings.RegisterCanvasLayoutSubcategory(category, iconsFrame, iconsFrame.name)
+			end
 			Settings.RegisterAddOnCategory(category)
 		elseif InterfaceOptions_AddCategory then
 			InterfaceOptions_AddCategory(optionsFrame)
+			InterfaceOptions_AddCategory(iconsFrame)
 		end
 	end)
 end
@@ -549,8 +821,50 @@ local function OpenOptions()
 end
 
 ---------------------------------------------------------------------------
--- Debug
+-- Probe (find out what this client supports) and debug
 ---------------------------------------------------------------------------
+
+local function GetCVarSafe(name)
+	local ok, v
+	if C_CVar and C_CVar.GetCVar then
+		ok, v = pcall(C_CVar.GetCVar, name)
+	elseif GetCVar then
+		ok, v = pcall(GetCVar, name)
+	end
+	if ok and v ~= nil then return tostring(v) end
+	return "n/a"
+end
+
+local function Probe()
+	local log = { date("%Y-%m-%d %H:%M:%S") }
+	local function P(s) Print(s); log[#log + 1] = s end
+	if GetBuildInfo then
+		local v, build, _, toc = GetBuildInfo()
+		P(string.format("client: %s build %s, interface %s", tostring(v), tostring(build), tostring(toc)))
+	end
+	local r = GamepadReticle
+	P("GamepadReticle: " .. (r and ("shown=" .. tostring(r:IsShown())) or "NOT found"))
+	P("SetUnitCursorTexture: " .. (IconSupported() and "available" or "MISSING"))
+	P("PLAYER_SOFT_INTERACT_CHANGED: " .. (hasSoftEvent and "available" or "MISSING (polling instead)"))
+	local guid = SoftInteractGUID()
+	P(string.format("softinteract: guid=%s exists=%s name=%s",
+		tostring(guid), tostring(UnitExists("softinteract")), tostring(UnitName("softinteract"))))
+	if guid then
+		local probe = ProbeTexture()
+		local t = ReadCursorTexture(probe)
+		local fileID = probe.GetTextureFileID and probe:GetTextureFileID()
+		local cat, grey = ClassifyTexture(t)
+		P(string.format("  cursor texture=%s (%s) fileID=%s -> %s%s",
+			tostring(t), type(t), tostring(fileID), cat or "unknown", grey and " (grey)" or ""))
+	else
+		P("  look at a herb, ore vein, mailbox or NPC and run /dot probe again")
+	end
+	for _, name in ipairs({ "SoftTargetInteract", "SoftTargetInteractRange", "SoftTargetIconGameObject", "SoftTargetIconInteract" }) do
+		P(string.format("  CVar %s = %s", name, GetCVarSafe(name)))
+	end
+	db.lastProbe = log
+	Print("saved to ControllerDotDB.lastProbe (do /reload to write it to disk)")
+end
 
 local function Debug()
 	local log = { date("%Y-%m-%d %H:%M:%S") .. (InCombatLockdown() and " (in combat)" or " (not in combat)") }
@@ -590,6 +904,9 @@ local function Debug()
 		tostring(db.hidden), db.showWhen, tostring(db.colorByReaction), db.shape, db.alpha, db.size, db.outline))
 	P(string.format("  state: inCombat=%s hasTarget=%s shouldHide=%s",
 		tostring(inCombat), tostring(HasTarget()), tostring(ShouldHide())))
+	P(string.format("  hover icons: on=%s supported=%s softEvent=%s showing=%s category=%s",
+		tostring(db.hoverIcons), tostring(IconSupported()), tostring(hasSoftEvent),
+		tostring(iconShowing), tostring(iconCategory)))
 	local found = LoadedConflicts()
 	P("  conflicting addons: " .. (#found > 0 and table.concat(found, ", ") or "none"))
 	db.lastDebug = log
@@ -628,6 +945,28 @@ SlashCmdList.CONTROLLERDOT = function(msg)
 				.. ". Usage: /dot show " .. table.concat(SHOW_WHEN, "|"))
 			return
 		end
+	elseif cmd == "icons" then
+		if arg == "on" then
+			db.hoverIcons = true
+		elseif arg == "off" then
+			db.hoverIcons = false
+		else
+			db.hoverIcons = not db.hoverIcons
+		end
+		say = "hover icons " .. (db.hoverIcons and "on" or "off") .. "."
+		if db.hoverIcons and not IconSupported() then
+			say = say .. " This client has no SetUnitCursorTexture, so nothing will show."
+		end
+	elseif cmd == "probe" then
+		if arg == "watch" then
+			probeWatch = not probeWatch
+			lastWatchGUID = nil
+			UpdateDriver()
+			Print("probe watch " .. (probeWatch and "on: look at things to see what the game reports." or "off."))
+		else
+			Probe()
+		end
+		return
 	elseif cmd == "debug" then
 		Debug()
 		return
@@ -637,6 +976,7 @@ SlashCmdList.CONTROLLERDOT = function(msg)
 	elseif cmd == "help" then
 		Print("/dot - small settings window, /dot options - Blizzard options page")
 		Print("/dot on|off|toggle, /dot show " .. table.concat(SHOW_WHEN, "|") .. ", /dot reset, /dot debug")
+		Print("/dot icons on|off - hover icons, /dot probe [watch] - show what the game reports under the reticle")
 		return
 	else
 		TogglePanel()
@@ -663,6 +1003,8 @@ f:RegisterEvent("PLAYER_TARGET_CHANGED")
 for _, ev in ipairs({ "GAME_PAD_ACTIVE_CHANGED", "PLAYER_SOFT_ENEMY_CHANGED", "PLAYER_SOFT_FRIEND_CHANGED" }) do
 	pcall(f.RegisterEvent, f, ev)
 end
+hasSoftEvent = pcall(f.RegisterEvent, f, "PLAYER_SOFT_INTERACT_CHANGED")
+
 f:SetScript("OnEvent", function(self, event, arg1)
 	if event == "ADDON_LOADED" then
 		if arg1 == ADDON then
@@ -682,6 +1024,10 @@ f:SetScript("OnEvent", function(self, event, arg1)
 		if #found > 0 then
 			Print("|cffff5555" .. table.concat(found, ", ") .. " is also enabled and hides the reticle. Disable it, or ControllerDot's settings will have no visible effect.|r")
 		end
+	elseif event == "PLAYER_SOFT_INTERACT_CHANGED" then
+		CheckProbeWatch()
+		if UpdateIcon() then ApplyDot() end
+		UpdateDriver()
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		inCombat = true
 		Apply()

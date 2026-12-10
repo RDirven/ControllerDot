@@ -7,78 +7,70 @@ aan of uit staat.
 Spelregel: we bouwen dit zelf, vanuit de WoW-API. We openen de code van GQOF niet en nemen er niets
 uit over (code, teksten, plaatjes). Een regel "geïnspireerd door GQOF" in de README mag, maar hoeft niet.
 
-## Fase 0: uitzoeken wat de client kan (eerst doen, bepaalt de rest)
+Stand 2026-12-10: de code is geschreven en getest tegen een nagebootste WoW-API (66 + 6 controles).
+De functie staat standaard uit. Alles wat het echte spel nodig heeft, staat hieronder nog open.
 
-Alles hieronder is aanname tot het in WoW Forever 1.60.1 getest is.
+## Eerst: in het spel testen (WoW Forever 1.60.1)
 
-- [ ] Testcommando `/dot probe` maken dat in de chat print wat je nu aankijkt:
-  - [ ] Bestaat de unit `softinteract`? (`UnitExists`, `UnitGUID`, `UnitName`)
-  - [ ] Komt het event `PLAYER_SOFT_INTERACT_CHANGED` binnen bij wisselen van object?
-  - [ ] Bestaat `SetUnitCursorTexture`, en zet het een plaatje voor `softinteract`?
-  - [ ] Welk plaatje (`GetTexture()` / `GetTextureFileID()`) hoort bij welk soort object?
-  - [ ] Krijg je een grijze variant op afstand en een gekleurde dichtbij? Zo ja: via welke parameter?
-  - [ ] Wat geeft de GUID (`Creature-...` / `GameObject-...`) en het object-ID?
-- [ ] Testen bij: kruid, ertsader, mailbox, repair-NPC, verkoper, trainer, flight master,
-      quest-object, questgever (! en ?), lootbaar lijk, kist, deur/hendel, gewone NPC.
-- [ ] Nagaan of CVars als `SoftTargetIconGameObject` / `SoftTargetIconInteract` bestaan.
-      Misschien laat het spel zelf al iconen zien en hoeven we alleen een schakelaar te maken.
-- [ ] Bereik van soft interact: welke CVar (`SoftTargetInteractRange`?) en wat is de standaard?
-- [ ] Uitkomst noteren in dit bestand en kiezen: plaatje van het spel gebruiken (voorkeur)
-      of eigen herkenning.
+- [ ] `/reload`, dan `/dot probe` en de uitvoer bewaren (staat ook in `ControllerDotDB.lastProbe`):
+  - [ ] `SetUnitCursorTexture: available`?
+  - [ ] `PLAYER_SOFT_INTERACT_CHANGED: available`? (zo niet: de addon pollt, werkt ook)
+  - [ ] `softinteract: guid=...` als je iets aankijkt?
+  - [ ] Waarden van de CVars `SoftTargetInteract*` / `SoftTargetIcon*`
+- [ ] `/dot probe watch` aan, en kijk achter elkaar naar: kruid, ertsader, mailbox, repair-NPC,
+      verkoper, trainer, flight master, quest-object, questgever (! en ?), lootbaar lijk, kist,
+      deur/hendel, gewone NPC. Noteer per regel de `cursor=`-waarde en het herkende soort.
+  - [ ] Is `cursor=` een pad (tekst) of een getal (file ID)?
+  - [ ] Getal: vul `FILEID_CATEGORY` in `ControllerDot.lua` met die getallen.
+  - [ ] Pad met "unknown": voeg een patroon toe aan `TEXTURE_PATTERNS`.
+  - [ ] Krijg je op afstand een grijze variant ("Unable..." / ander getal)?
+- [ ] `/dot icons on` en de checklist hieronder doorlopen.
 
-## Fase 1: soort herkennen
+## In-game checklist
 
-- [ ] Voorkeur: het plaatje dat het spel kiest (via `SetUnitCursorTexture`) omzetten naar een soort
-      met een tabel `textuur -> soort`. Werkt in elke taal en we tonen precies wat de muis zou tonen.
-- [ ] Terugval als dat niet kan: GUID-type (NPC of object) plus tooltipregel
-      ("Requires Herbalism/Mining"). Taalgevoelig, dus alleen als het moet.
-- [ ] Soorten: kruid, erts, quest-object, questgever, loot, mail, repair, verkoper, trainer,
-      flight master, praten (NPC), overige objecten (kist, deur, hendel, bank).
-- [ ] Onbekend plaatje: geen icoon tonen, wel loggen in `/dot probe`.
+- [ ] Elk soort uit de lijst hierboven toont het juiste icoon, en verdwijnt als je wegkijkt.
+- [ ] Checkbox per soort uit: dat icoon komt niet meer.
+- [ ] "Hide the dot while an icon shows" aan/uit doet wat het zegt.
+- [ ] "Only in range": geen grijze iconen; dichterbij lopen laat het icoon verschijnen.
+- [ ] "No icons in combat" werkt, en na combat komen ze terug.
+- [ ] Dot helemaal uit (`/dot off`): iconen werken nog.
+- [ ] Muis-modus: geen icoon. Terug naar controller: icoon komt terug.
+- [ ] Kruid plukken / ader leeghalen: icoon verdwijnt meteen.
+- [ ] Taxi, voertuig, dood: geen icoon.
+- [ ] Icoon staat netjes in het midden van de reticle, ook bij grootte 16 en 64.
+- [ ] `/dot`-venster (nu twee kolommen, 576 px breed) en Options > AddOns > Controller Dot >
+      Hover icons zien er goed uit; niets overlapt.
+- [ ] Geen merkbare lag (`/dot debug` laat de staat zien).
+- [ ] Werkt het samen met GQOF? Zo nee: mapnaam van GQOF opzoeken in de AddOns-lijst en
+      toevoegen aan `CONFLICTS` (alleen waarschuwen als onze hover-iconen aan staan).
 
-## Fase 2: tonen
+## Daarna: uitbrengen
 
-- [ ] Eigen frame onder `UIParent`, niet onder `GamepadReticle`, anders verdwijnt het icoon mee
-      als de dot uit staat (die zetten we op alpha 0).
-- [ ] Anker op het midden van `GamepadReticle`; alleen tonen als het spel de reticle toont
-      (controller-modus), dus niet met de muis.
-- [ ] Bijwerken op `PLAYER_SOFT_INTERACT_CHANGED`. Grijs/gekleurd hangt van afstand af, dus
-      zolang er een doel is een OnUpdate met interval (~0,1 s), en die stoppen zonder doel.
-- [ ] Optie "Verberg de dot zolang er een icoon is", standaard aan (net als de muiscursor).
-- [ ] Optie "Alleen binnen bereik" (geen grijze iconen op afstand), standaard uit.
-- [ ] Optie "Geen iconen in combat", standaard uit.
-- [ ] Schuif voor icoongrootte (bijv. 16-64 px) en eventueel opacity.
-- [ ] Werkt in combat: alleen `SetAlpha`/`SetTexture` op eigen frames, niets beschermds.
-
-## Fase 3: instellingen
-
-- [ ] Nieuwe db-sleutels met defaults: hoofdschakelaar `hoverIcons` (standaard uit, opt-in),
-      `iconSize`, `iconHideDot`, `iconInRangeOnly`, `iconHideInCombat`, en per soort een boolean
-      (standaard aan).
-- [ ] `ResetSettings` blijft `hidden` sparen; checken dat de nieuwe sleutels mee resetten.
-- [ ] Het `/dot`-venster is al 444 px hoog: tweede kolom of een tab "Hover icons".
-- [ ] In het Blizzard-menu een subpagina (`Settings.RegisterCanvasLayoutSubcategory`) met
-      terugval voor de oude `InterfaceOptions`-API.
-- [ ] Slash: `/dot icons on|off`, `/dot probe`; `/dot help` en `/dot debug` bijwerken.
-
-## Fase 4: randgevallen
-
-- [ ] GQOF tegelijk aan: welke mapnaam heeft die addon? Zo ja, toevoegen aan `CONFLICTS`,
-      maar alleen waarschuwen als onze hover-iconen aan staan.
-- [ ] Op een taxi, in een voertuig, dood, in een cutscene: geen icoon.
-- [ ] Wisselen tussen muis en controller (`GAME_PAD_ACTIVE_CHANGED`): icoon direct weg/terug.
-- [ ] Doel verdwijnt (kruid geplukt, ader leeg): icoon moet meteen weg.
-- [ ] Prestatie: geen OnUpdate zonder doel; tabellen niet per frame aanmaken.
-
-## Fase 5: testen en uitbrengen
-
-- [ ] Mock-test (zoals bij 1.1.0) uitbreiden met softinteract, event en textuurtabel.
-- [ ] In-game checklist: alle soorten uit fase 0, binnen/buiten bereik, in combat,
-      dot aan en uit, muismodus.
-- [ ] README: functie, commando's, screenshots in `media/`.
+- [ ] Screenshots maken voor `media/` en de README.
 - [ ] Commit, tag `v1.2.0`, controleren dat de release-workflow en CurseForge goed gaan.
+
+## Gedaan (code, nog niet in het spel getest)
+
+- [x] `/dot probe` en `/dot probe watch` om uit te zoeken wat de client kan.
+- [x] Herkenning via het cursorplaatje van het spel (`SetUnitCursorTexture`), met
+      `TEXTURE_PATTERNS` voor paden en `FILEID_CATEGORY` voor file IDs.
+- [x] 12 soorten: kruid, erts, quest-object, questgever, loot, mail, repair, verkoper, trainer,
+      flight master, praten (NPC), overige objecten. Onbekend plaatje: geen icoon.
+- [x] Eigen icoonframe onder `UIParent`, verankerd op het midden van de reticle; alleen als het
+      spel de reticle toont (controller-modus).
+- [x] Bijwerken op `PLAYER_SOFT_INTERACT_CHANGED`, plus polling (0,1 s) alleen zolang er iets
+      onder de reticle is. Zonder het event: polling zolang de functie aan staat.
+      Zonder `SetUnitCursorTexture`: helemaal geen polling, wel een waarschuwing.
+- [x] Opties: hoofdschakelaar (standaard uit), dot verbergen tijdens icoon (standaard aan),
+      alleen binnen bereik, geen iconen in combat, icoongrootte 16-64 px, checkbox per soort.
+- [x] Geen icoon als je dood bent, op een taxi zit of in een voertuig.
+- [x] Reset spaart nog steeds `hidden` en zet de icoon-instellingen terug.
+- [x] Tweede kolom in het `/dot`-venster en een subpagina "Hover icons" in het Blizzard-menu.
+- [x] Slash: `/dot icons on|off`, `/dot probe [watch]`; `/dot help` en `/dot debug` bijgewerkt.
+- [x] README bijgewerkt.
 
 ## Later misschien
 
 - [ ] Iconen op afstand ook voor objecten die soft interact niet oppakt (veel meer werk).
+- [ ] Opacity voor het icoon.
 - [ ] Profielen per karakter, ring-vorm, aparte opacity in combat (over uit 1.1.0).
