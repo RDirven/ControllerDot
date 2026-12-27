@@ -15,6 +15,12 @@ De functie staat standaard uit. Alles wat het echte spel nodig heeft, staat hier
 - [ ] Testlijst in [TESTLIST.md](TESTLIST.md) doorlopen en de uitvoer naar Claude sturen.
 - [ ] Op basis daarvan `FILEID_CATEGORY` / `TEXTURE_PATTERNS` aanvullen en wat niet klopte fixen.
 - [ ] GQOF-mapnaam toevoegen aan `CONFLICTS` als die samen problemen geven.
+- [ ] Nieuw sinds 2026-12-23, staat nog niet in TESTLIST.md:
+  - [ ] `/dot`-venster (nu 576 x 514 px): niets overlapt.
+  - [ ] Vorm "Ring": rond en scherp, ook bij grootte 3 en 40, met dikke lijn en met outline.
+  - [ ] "Other opacity in combat": verandert bij begin van combat en komt daarna terug.
+  - [ ] "Icon opacity" maakt alleen het icoon doorzichtig.
+  - [ ] "This character": eigen instellingen blijven na `/reload`; een ander karakter houdt de gedeelde.
 
 ## Daarna: uitbrengen
 
@@ -40,9 +46,11 @@ De functie staat standaard uit. Alles wat het echte spel nodig heeft, staat hier
 - [x] Tweede kolom in het `/dot`-venster en een subpagina "Hover icons" in het Blizzard-menu.
 - [x] Slash: `/dot icons on|off`, `/dot probe [watch]`; `/dot help` en `/dot debug` bijgewerkt.
 - [x] README bijgewerkt.
+- [x] Ring-vorm (`Textures/Ring1-7.tga`), icoon-opacity, aparte opacity in combat, en eigen
+      instellingen per karakter (`ControllerDotCharDB`, `/dot char on|off`). Gedraaid tegen een
+      nagebootste WoW-API.
 
 ## Later misschien
 
 - [ ] Iconen op afstand ook voor objecten die soft interact niet oppakt (veel meer werk).
-- [ ] Opacity voor het icoon.
-- [ ] Profielen per karakter, ring-vorm, aparte opacity in combat (over uit 1.1.0).
+(Icoon-opacity, instellingen per karakter, ring-vorm en opacity in combat zijn op 2026-12-23 gebouwd.)

@@ -26,14 +26,17 @@ local defaults = {
 	showWhen = "always",    -- always | combat | outofcombat | target
 	colorByReaction = false, -- tint by hostile / neutral / friendly target
 	alpha = 1,              -- dot transparency (0-1)
+	combatAlphaOn = false,  -- use combatAlpha instead of alpha in combat
+	combatAlpha = 1,
 	r = 1, g = 1, b = 1,
 	shape = "default",
 	size = 3,               -- pixels
-	thickness = 1,          -- line thickness for plus/cross/crosshair
+	thickness = 1,          -- line thickness for plus/cross/crosshair/ring
 	outline = 0,            -- black outline thickness in pixels (0 = off, custom shapes only)
 
 	hoverIcons = false,     -- hover icons master switch (opt-in)
 	iconSize = 32,          -- pixels; 32 is about the size of the mouse cursor
+	iconAlpha = 1,          -- hover icon transparency (0-1)
 	iconHideDot = true,     -- hide the dot while an icon is shown, like the mouse cursor
 	iconInRangeOnly = false, -- skip the grey "out of range" icons
 	iconHideInCombat = false,
@@ -42,17 +45,19 @@ for _, c in ipairs(ICON_CATEGORIES) do
 	defaults["icon_" .. c.key] = true
 end
 
-local SHAPES = { "default", "square", "diamond", "circle", "plus", "cross", "crosshair" }
+local SHAPES = { "default", "square", "diamond", "circle", "ring", "plus", "cross", "crosshair" }
 local SHAPE_NAMES = {
 	default = "Default",
 	square = "Square",
 	diamond = "Diamond",
 	circle = "Circle",
+	ring = "Ring",
 	plus = "Plus (+)",
 	cross = "Cross (x)",
 	crosshair = "Crosshair",
 }
 local CIRCLE_TEX = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+local RING_TEX = "Interface\\AddOns\\ControllerDot\\Textures\\Ring" -- + 1..7: line is n/8 of the radius
 
 local SHOW_WHEN = { "always", "combat", "outofcombat", "target" }
 local SHOW_WHEN_NAMES = {
@@ -101,7 +106,7 @@ local FILEID_CATEGORY = {
 -- addons that also hide GamepadReticle and would make our settings invisible
 local CONFLICTS = { "NoDot" }
 
-local db
+local db                   -- the settings in use: ControllerDotDB, or this character's own copy
 local overlay
 local parts = {}           -- up to 4 { edge, fill } texture pairs that make up the custom shape
 local hooked = false
@@ -192,9 +197,14 @@ end
 -- The dot
 ---------------------------------------------------------------------------
 
+local function DotAlpha()
+	if inCombat and db.combatAlphaOn then return db.combatAlpha end
+	return db.alpha
+end
+
 local function IconAlpha()
 	if db.shape ~= "default" then return 0 end
-	return db.alpha
+	return DotAlpha()
 end
 
 local function BuildOverlay(reticle)
@@ -212,7 +222,7 @@ local function BuildOverlay(reticle)
 	end
 end
 
--- geometry of a shape: a list of { w, h, x, y, rot (degrees), circle }
+-- geometry of a shape: a list of { w, h, x, y, rot (degrees), circle, ring (line thickness) }
 local function ShapeParts(shape, s, t)
 	if shape == "square" then
 		return { { w = s, h = s } }
@@ -220,6 +230,8 @@ local function ShapeParts(shape, s, t)
 		return { { w = s, h = s, rot = 45 } }
 	elseif shape == "circle" then
 		return { { w = s, h = s, circle = true } }
+	elseif shape == "ring" then
+		return { { w = s, h = s, ring = t } }
 	elseif shape == "plus" or shape == "cross" then
 		local rot = (shape == "cross") and 45 or 0
 		return { { w = s, h = t, rot = rot }, { w = t, h = s, rot = rot } }
@@ -241,10 +253,19 @@ local function StyleTexture(texture, spec, grow, r, g, b)
 	texture:ClearAllPoints()
 	texture:SetPoint("CENTER", overlay, "CENTER", spec.x or 0, spec.y or 0)
 	texture:SetSize(spec.w + grow, spec.h + grow)
-	if spec.circle then
+	local ring
+	if spec.ring then
+		-- the outline grows both ways, so its line is thicker by the same amount
+		ring = math.max(1, math.floor((spec.ring + grow) / ((spec.w + grow) / 2) * 8 + 0.5))
+	end
+	if ring and ring < 8 then
+		texture:SetTexture(RING_TEX .. ring)
+		texture:SetVertexColor(r, g, b)
+	elseif spec.circle or ring then -- a line as thick as the radius: a filled circle
 		texture:SetTexture(CIRCLE_TEX)
 		texture:SetVertexColor(r, g, b)
 	else
+		texture:SetVertexColor(1, 1, 1) -- may still be tinted from a circle or ring
 		texture:SetColorTexture(r, g, b, 1)
 	end
 	if texture.SetRotation then texture:SetRotation(math.rad(spec.rot or 0)) end
@@ -260,7 +281,7 @@ local function ApplyOverlay()
 		return
 	end
 	overlay:Show()
-	overlay:SetAlpha(db.alpha)
+	overlay:SetAlpha(DotAlpha())
 
 	local r, g, b = CurrentColor()
 	local grow = db.outline * 2
@@ -403,6 +424,7 @@ local function UpdateIcon()
 			iconAnchored = true
 		end
 		iconFrame:SetSize(db.iconSize, db.iconSize)
+		iconFrame:SetAlpha(db.iconAlpha)
 		iconFrame:Show()
 	else
 		iconFrame:Hide()
@@ -473,6 +495,29 @@ local function Apply()
 	UpdateIcon()
 	ApplyDot()
 	UpdateDriver()
+end
+
+local function FillDefaults(t)
+	for k, v in pairs(defaults) do
+		if t[k] == nil then t[k] = v end
+	end
+end
+
+-- switch between the shared settings and this character's own. The first time a
+-- character gets its own they start as a copy of the shared ones; both are kept.
+local function SetOwnSettings(own)
+	local char = ControllerDotCharDB
+	char.own = own and true or false
+	if own then
+		if not char.settings then
+			char.settings = {}
+			for k in pairs(defaults) do char.settings[k] = ControllerDotDB[k] end
+		end
+		FillDefaults(char.settings)
+		db = char.settings
+	else
+		db = ControllerDotDB
+	end
 end
 
 -- restore all styling; the master "reticle off" switch is left as the user set it
@@ -650,12 +695,14 @@ local function BuildContent(parent, y0)
 
 	w.alpha = MakeSlider(parent, "Opacity", 0, 1, 0.05, "alpha", "%.2f", y0 - 158)
 	w.size = MakeSlider(parent, "Size", 1, 40, 1, "size", "%d px", y0 - 200)
-	w.thickness = MakeSlider(parent, "Line thickness (plus/cross/crosshair)", 1, 8, 1, "thickness", "%d px", y0 - 242)
+	w.thickness = MakeSlider(parent, "Line thickness (plus/cross/crosshair/ring)", 1, 8, 1, "thickness", "%d px", y0 - 242)
 	w.outline = MakeSlider(parent, "Outline (not for Default shape)", 0, 4, 1, "outline", "%d px", y0 - 284)
+	w.combatAlphaOn = MakeCheck(parent, "Other opacity in combat", "combatAlphaOn", y0 - 320)
+	w.combatAlpha = MakeSlider(parent, "Opacity in combat", 0, 1, 0.05, "combatAlpha", "%.2f", y0 - 354)
 
 	-- warning when another addon also hides the reticle
 	local warn = parent:CreateFontString(nil, "ARTWORK", "GameFontRedSmall")
-	warn:SetPoint("TOPLEFT", 16, y0 - 326)
+	warn:SetPoint("TOPLEFT", 16, y0 - 396)
 	warn:SetWidth(248)
 	warn:SetJustifyH("LEFT")
 	warn.Refresh = function(self)
@@ -670,7 +717,7 @@ local function BuildContent(parent, y0)
 	w.warn = warn
 
 	local reset = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-	reset:SetPoint("TOPLEFT", 16, y0 - 372)
+	reset:SetPoint("TOPLEFT", 16, y0 - 442)
 	reset:SetSize(120, 22)
 	reset:SetText("Defaults")
 	reset:SetScript("OnClick", function()
@@ -678,6 +725,28 @@ local function BuildContent(parent, y0)
 		RefreshAll()
 		Apply()
 	end)
+
+	local own = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+	own:SetPoint("LEFT", reset, "RIGHT", 8, 0)
+	own:SetSize(24, 24)
+	local ownText = own.Text or own.text or own:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	ownText:ClearAllPoints()
+	ownText:SetPoint("LEFT", own, "RIGHT", 2, 0)
+	ownText:SetText("This character")
+	own:SetScript("OnClick", function(self)
+		SetOwnSettings(self:GetChecked())
+		RefreshAll()
+		Apply()
+	end)
+	own:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText("Own settings for this character")
+		GameTooltip:AddLine("Off: this character uses the settings shared by all your characters.", 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	own:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	own.Refresh = function(self) self:SetChecked(ControllerDotCharDB.own and true or false) end
+	w.own = own
 
 	return w
 end
@@ -696,19 +765,20 @@ local function BuildIconContent(parent, x, y0)
 	w.iconInRangeOnly = MakeCheck(parent, "Only in range (no grey icons)", "iconInRangeOnly", y0 - 52, x, 24)
 	w.iconHideInCombat = MakeCheck(parent, "No icons in combat", "iconHideInCombat", y0 - 78, x, 24)
 	w.iconSize = MakeSlider(parent, "Icon size", 16, 64, 2, "iconSize", "%d px", y0 - 114, x + 4)
+	w.iconAlpha = MakeSlider(parent, "Icon opacity", 0.1, 1, 0.05, "iconAlpha", "%.2f", y0 - 156, x + 4)
 
 	local forLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-	forLabel:SetPoint("TOPLEFT", x + 4, y0 - 156)
+	forLabel:SetPoint("TOPLEFT", x + 4, y0 - 198)
 	forLabel:SetText("Show an icon for:")
 	local half = math.ceil(#ICON_CATEGORIES / 2)
 	for i, c in ipairs(ICON_CATEGORIES) do
 		local col = (i <= half) and 0 or 1
 		local row = (i - 1) % half
-		w["icon_" .. c.key] = MakeCheck(parent, c.name, "icon_" .. c.key, y0 - 172 - row * 24, x + col * 134, 24)
+		w["icon_" .. c.key] = MakeCheck(parent, c.name, "icon_" .. c.key, y0 - 214 - row * 24, x + col * 134, 24)
 	end
 
 	local warn = parent:CreateFontString(nil, "ARTWORK", "GameFontRedSmall")
-	warn:SetPoint("TOPLEFT", x + 4, y0 - 172 - half * 24 - 8)
+	warn:SetPoint("TOPLEFT", x + 4, y0 - 214 - half * 24 - 8)
 	warn:SetWidth(248)
 	warn:SetJustifyH("LEFT")
 	warn.Refresh = function(self)
@@ -727,7 +797,7 @@ end
 -- small movable window (/dot): leaves the screen center free so you can see the reticle
 local function BuildPanel()
 	panel = CreateFrame("Frame", "ControllerDotFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-	panel:SetSize(576, 444)
+	panel:SetSize(576, 514)
 	panel:SetPoint("CENTER")
 	panel:SetFrameStrata("DIALOG")
 	panel:SetMovable(true)
@@ -862,7 +932,7 @@ local function Probe()
 	for _, name in ipairs({ "SoftTargetInteract", "SoftTargetInteractRange", "SoftTargetIconGameObject", "SoftTargetIconInteract" }) do
 		P(string.format("  CVar %s = %s", name, GetCVarSafe(name)))
 	end
-	db.lastProbe = log
+	ControllerDotDB.lastProbe = log
 	Print("saved to ControllerDotDB.lastProbe (do /reload to write it to disk)")
 end
 
@@ -902,6 +972,8 @@ local function Debug()
 	end
 	P(string.format("  settings: hidden=%s showWhen=%s colorByReaction=%s shape=%s alpha=%.2f size=%d outline=%d",
 		tostring(db.hidden), db.showWhen, tostring(db.colorByReaction), db.shape, db.alpha, db.size, db.outline))
+	P(string.format("  combat opacity: on=%s value=%.2f, own character settings=%s",
+		tostring(db.combatAlphaOn), db.combatAlpha, tostring(ControllerDotCharDB.own)))
 	P(string.format("  state: inCombat=%s hasTarget=%s shouldHide=%s",
 		tostring(inCombat), tostring(HasTarget()), tostring(ShouldHide())))
 	P(string.format("  hover icons: on=%s supported=%s softEvent=%s showing=%s category=%s",
@@ -909,7 +981,7 @@ local function Debug()
 		tostring(iconShowing), tostring(iconCategory)))
 	local found = LoadedConflicts()
 	P("  conflicting addons: " .. (#found > 0 and table.concat(found, ", ") or "none"))
-	db.lastDebug = log
+	ControllerDotDB.lastDebug = log
 	Print("saved to ControllerDotDB.lastDebug (do /reload to write it to disk)")
 end
 
@@ -957,6 +1029,11 @@ SlashCmdList.CONTROLLERDOT = function(msg)
 		if db.hoverIcons and not IconSupported() then
 			say = say .. " This client has no SetUnitCursorTexture, so nothing will show."
 		end
+	elseif cmd == "char" then
+		local own = not ControllerDotCharDB.own
+		if arg == "on" then own = true elseif arg == "off" then own = false end
+		SetOwnSettings(own)
+		say = own and "this character now has its own settings." or "this character now uses the shared settings."
 	elseif cmd == "probe" then
 		if arg == "watch" then
 			probeWatch = not probeWatch
@@ -976,6 +1053,7 @@ SlashCmdList.CONTROLLERDOT = function(msg)
 	elseif cmd == "help" then
 		Print("/dot - small settings window, /dot options - Blizzard options page")
 		Print("/dot on|off|toggle, /dot show " .. table.concat(SHOW_WHEN, "|") .. ", /dot reset, /dot debug")
+		Print("/dot char on|off - own settings for this character")
 		Print("/dot icons on|off - hover icons, /dot probe [watch] - show what the game reports under the reticle")
 		return
 	else
@@ -1009,10 +1087,9 @@ f:SetScript("OnEvent", function(self, event, arg1)
 	if event == "ADDON_LOADED" then
 		if arg1 == ADDON then
 			ControllerDotDB = ControllerDotDB or {}
-			db = ControllerDotDB
-			for k, v in pairs(defaults) do
-				if db[k] == nil then db[k] = v end
-			end
+			ControllerDotCharDB = ControllerDotCharDB or {}
+			FillDefaults(ControllerDotDB)
+			SetOwnSettings(ControllerDotCharDB.own)
 			BuildOptions()
 		end
 		return
