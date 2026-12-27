@@ -10,39 +10,11 @@ uit over (code, teksten, plaatjes). Een regel "geïnspireerd door GQOF" in de RE
 Stand 2026-12-10: de code is geschreven en getest tegen een nagebootste WoW-API (66 + 6 controles).
 De functie staat standaard uit. Alles wat het echte spel nodig heeft, staat hieronder nog open.
 
-## Eerst: in het spel testen (WoW Forever 1.60.1)
+## Eerst: in het spel testen
 
-- [ ] `/reload`, dan `/dot probe` en de uitvoer bewaren (staat ook in `ControllerDotDB.lastProbe`):
-  - [ ] `SetUnitCursorTexture: available`?
-  - [ ] `PLAYER_SOFT_INTERACT_CHANGED: available`? (zo niet: de addon pollt, werkt ook)
-  - [ ] `softinteract: guid=...` als je iets aankijkt?
-  - [ ] Waarden van de CVars `SoftTargetInteract*` / `SoftTargetIcon*`
-- [ ] `/dot probe watch` aan, en kijk achter elkaar naar: kruid, ertsader, mailbox, repair-NPC,
-      verkoper, trainer, flight master, quest-object, questgever (! en ?), lootbaar lijk, kist,
-      deur/hendel, gewone NPC. Noteer per regel de `cursor=`-waarde en het herkende soort.
-  - [ ] Is `cursor=` een pad (tekst) of een getal (file ID)?
-  - [ ] Getal: vul `FILEID_CATEGORY` in `ControllerDot.lua` met die getallen.
-  - [ ] Pad met "unknown": voeg een patroon toe aan `TEXTURE_PATTERNS`.
-  - [ ] Krijg je op afstand een grijze variant ("Unable..." / ander getal)?
-- [ ] `/dot icons on` en de checklist hieronder doorlopen.
-
-## In-game checklist
-
-- [ ] Elk soort uit de lijst hierboven toont het juiste icoon, en verdwijnt als je wegkijkt.
-- [ ] Checkbox per soort uit: dat icoon komt niet meer.
-- [ ] "Hide the dot while an icon shows" aan/uit doet wat het zegt.
-- [ ] "Only in range": geen grijze iconen; dichterbij lopen laat het icoon verschijnen.
-- [ ] "No icons in combat" werkt, en na combat komen ze terug.
-- [ ] Dot helemaal uit (`/dot off`): iconen werken nog.
-- [ ] Muis-modus: geen icoon. Terug naar controller: icoon komt terug.
-- [ ] Kruid plukken / ader leeghalen: icoon verdwijnt meteen.
-- [ ] Taxi, voertuig, dood: geen icoon.
-- [ ] Icoon staat netjes in het midden van de reticle, ook bij grootte 16 en 64.
-- [ ] `/dot`-venster (nu twee kolommen, 576 px breed) en Options > AddOns > Controller Dot >
-      Hover icons zien er goed uit; niets overlapt.
-- [ ] Geen merkbare lag (`/dot debug` laat de staat zien).
-- [ ] Werkt het samen met GQOF? Zo nee: mapnaam van GQOF opzoeken in de AddOns-lijst en
-      toevoegen aan `CONFLICTS` (alleen waarschuwen als onze hover-iconen aan staan).
+- [ ] Testlijst in [TESTLIST.md](TESTLIST.md) doorlopen en de uitvoer naar Claude sturen.
+- [ ] Op basis daarvan `FILEID_CATEGORY` / `TEXTURE_PATTERNS` aanvullen en wat niet klopte fixen.
+- [ ] GQOF-mapnaam toevoegen aan `CONFLICTS` als die samen problemen geven.
 
 ## Daarna: uitbrengen
 
